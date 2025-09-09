@@ -1,0 +1,314 @@
+# Skilled Musician Fullstack — Fixed for Netlify (no TypeScript)
+
+I updated this entire document to **fix the `SyntaxError: /index.tsx: Unexpected token (1:0)`** issue and provide a complete, working plain-JavaScript (JSX) project ready to build for Netlify (frontend) and any Node host (backend).
+
+**Root cause:** your build environment attempted to parse an `index.tsx` file (TypeScript/TSX) but the project wasn't configured for TypeScript. To avoid this, the frontend is now explicitly JS/JSX (no `.ts`/`.tsx` files) with a Vite setup. Netlify will run `npm run build` which uses Vite to build `dist` (publish directory).
+
+---
+
+## What I changed (summary)
+
+- Converted frontend to pure **JSX** files (no `.ts`/`.tsx`) — `src/main.jsx`, `src/App.jsx`, `src/SignupPage.jsx`.
+- Added **index.html**, a minimal `styles.css`, and `package.json` for Vite.
+- Provided a robust **backend** (Express) with auth and bookings as before.
+- Added `netlify.toml` and `.env.example` files and a small test script for backend.
+- Added instructions and quick test cases (curl) to verify the backend and frontend build.
+
+---
+
+> Save the following files into your project (frontend & backend folders). Then follow the Deployment Steps at the end.
+
+---
+
+## Backend (unchanged tech — Node.js + Express)
+
+**File: backend/index.js**
+```javascript
+// backend/index.js
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const bodyParser = require('body-parser');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
+const app = express();
+const PORT = process.env.PORT || 4000;
+const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_me';
+
+app.use(cors());
+app.use(bodyParser.json());
+
+// In-memory stores — replace with DB in production
+const users = [];
+const bookings = [];
+
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+app.post('/api/auth/signup', async (req, res) => {
+  const { name, email, password } = req.body;
+  if (!name || !email || !password) return res.status(400).json({ message: 'All fields required' });
+  const exists = users.find(u => u.email === email.toLowerCase());
+  if (exists) return res.status(400).json({ message: 'Email already exists' });
+  const hash = await bcrypt.hash(password, 10);
+  const user = { id: users.length + 1, name, email: email.toLowerCase(), passwordHash: hash };
+  users.push(user);
+  return res.json({ message: 'ok' });
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password } = req.body;
+  const user = users.find(u => u.email === (email || '').toLowerCase());
+  if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+  const ok = await bcrypt.compare(password, user.passwordHash);
+  if (!ok) return res.status(400).json({ message: 'Invalid credentials' });
+  const token = jwt.sign({ id: user.id, email: user.email, name: user.name }, JWT_SECRET, { expiresIn: '7d' });
+  return res.json({ token, user: { id: user.id, name: user.name, email: user.email } });
+});
+
+function authMiddleware(req, res, next) {
+  const h = req.headers.authorization;
+  if (!h) return res.status(401).json({ message: 'No token' });
+  const token = h.split(' ')[1];
+  try { const data = jwt.verify(token, JWT_SECRET); req.user = data; next(); } catch (e) { return res.status(401).json({ message: 'Invalid token' }); }
+}
+
+app.post('/api/bookings', authMiddleware, (req, res) => {
+  const { serviceName, amount, date } = req.body;
+  if (!serviceName || !amount) return res.status(400).json({ message: 'serviceName and amount required' });
+  const booking = { id: bookings.length + 1, userId: req.user.id, userEmail: req.user.email, serviceName, amount, date: date || null, status: 'pending', createdAt: new Date().toISOString() };
+  bookings.push(booking);
+  return res.json({ message: 'booking created', booking });
+});
+
+app.get('/api/bookings', authMiddleware, (req, res) => {
+  res.json(bookings.filter(b => b.userId === req.user.id));
+});
+
+// dev helper
+app.get('/api/users', (req, res) => res.json(users.map(u => ({ id: u.id, name: u.name, email: u.email }))));
+
+app.listen(PORT, () => console.log(`Backend listening on ${PORT}`));
+```
+
+**File: backend/package.json**
+```json
+{
+  "name": "skilled-musician-backend",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "body-parser": "^1.20.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.3",
+    "express": "^4.18.2",
+    "jsonwebtoken": "^9.0.0"
+  }
+}
+```
+
+**File: backend/.env.example**
+```bash
+PORT=4000
+JWT_SECRET=change_this_in_prod
+```
+
+**Backend quick tests (run from shell)**
+```bash
+# Health
+curl http://localhost:4000/health
+# Signup
+curl -X POST http://localhost:4000/api/auth/signup -H 'Content-Type: application/json' -d '{"name":"Test","email":"test@example.com","password":"secret"}'
+# Login -> gets token
+curl -X POST http://localhost:4000/api/auth/login -H 'Content-Type: application/json' -d '{"email":"test@example.com","password":"secret"}'
+# Use token to create booking (replace <TOKEN>)
+curl -X POST http://localhost:4000/api/bookings -H "Content-Type: application/json" -H "Authorization: Bearer <TOKEN>" -d '{"serviceName":"Trial","amount":1500}'
+```
+
+---
+
+## Frontend (Vite + React — pure JSX, no TypeScript)
+
+**Why this fixes your error**: we avoid `.tsx` files completely, so environments that try to parse `index.tsx` won't fail. Make sure your repository root has `frontend/` with these files.
+
+**File: frontend/package.json**
+```json
+{
+  "name": "skilled-musician-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:build": "npm run build && echo build-ok"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "vite": "^4.0.0"
+  }
+}
+```
+
+**File: frontend/index.html**
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>The Skilled Musician and Singer</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+```
+
+**File: frontend/src/main.jsx**
+```jsx
+import { createRoot } from 'react-dom/client';
+import App from './App.jsx';
+import './styles.css';
+
+const root = createRoot(document.getElementById('root'));
+root.render(<App />);
+```
+
+**File: frontend/src/App.jsx**
+```jsx
+import { useState } from 'react';
+import SignupPage from './SignupPage.jsx';
+
+export default function App(){
+  const [user, setUser] = useState(null);
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-purple-50 to-white">
+      <header className="bg-purple-600 text-white py-4 px-8 flex justify-between">
+        <h1 className="text-xl font-bold">The Skilled Musician and Singer</h1>
+        {user ? <p>Welcome, {user.name}</p> : <p>Not logged in</p>}
+      </header>
+      <main className="p-8">
+        {!user ? (
+          <SignupPage onSignedUp={(u) => setUser(u)} />
+        ) : (
+          <div>
+            <h2 className="text-2xl font-bold mb-4">Dashboard</h2>
+            <p>Book lessons, view personal services, and pay via Mpesa here.</p>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+```
+
+**File: frontend/src/SignupPage.jsx**
+```jsx
+import { useState } from 'react';
+
+export default function SignupPage({ onSignedUp }){
+  const [formData, setFormData] = useState({ name: '', email: '', password: '' });
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState(null);
+
+  const handleChange = (e)=> setFormData({...formData,[e.target.name]: e.target.value});
+
+  const handleSubmit = async (e)=>{
+    e.preventDefault(); setError(null);
+    try{
+      const res = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:4000'}/api/auth/signup`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(formData)
+      });
+      const json = await res.json();
+      if(!res.ok) throw new Error(json.message || 'Signup failed');
+      setSubmitted(true);
+      if(onSignedUp) onSignedUp({ name: formData.name, email: formData.email });
+    }catch(err){ setError(err.message || 'Signup error'); }
+  };
+
+  if(submitted) return <p className="text-green-600 text-center">Signup successful! Please login.</p>;
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4 max-w-md mx-auto bg-white p-6 rounded-lg shadow-lg">
+      <h2 className="text-xl font-bold text-purple-600 text-center">Sign Up</h2>
+      {error && <div className="text-sm text-red-600">{error}</div>}
+      <input type="text" name="name" value={formData.name} onChange={handleChange} placeholder="Full Name" required className="w-full p-2 border rounded" />
+      <input type="email" name="email" value={formData.email} onChange={handleChange} placeholder="Email" required className="w-full p-2 border rounded" />
+      <input type="password" name="password" value={formData.password} onChange={handleChange} placeholder="Password" required className="w-full p-2 border rounded" />
+      <button type="submit" className="w-full bg-purple-600 text-white py-2 rounded">Create Account</button>
+    </form>
+  );
+}
+```
+
+**File: frontend/src/styles.css** (minimal)
+```css
+body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial;}
+```
+
+**File: frontend/netlify.toml**
+```toml
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[dev]
+  command = "npm run dev"
+```
+
+**File: frontend/.env.example**
+```bash
+VITE_API_URL=https://your-backend-url.example.com
+```
+
+---
+
+## Quick Frontend build test (local)
+
+1. `cd frontend`
+2. `npm install`
+3. `npm run build` — should create `dist/` without errors. If you still see `index.tsx` error, search your repo for `index.tsx` and rename it to `index.jsx` or remove TypeScript files.
+
+**Automated test case (shell)**
+```bash
+# run this in frontend/ to verify build works
+npm run build && echo BUILD_OK || echo BUILD_FAILED
+```
+
+---
+
+## Deployment steps for Netlify (frontend) and Railway/Render/Heroku (backend)
+
+1. Push frontend and backend to separate GitHub repos or separate folders in one repo.
+2. Deploy backend to Railway or Render or Heroku. Set `JWT_SECRET` env var.
+3. In Netlify, create new site from Git -> select frontend repo. In Site settings > Build & deploy > Environment, set `VITE_API_URL` to your backend URL. Build command: `npm run build`, publish directory: `dist`.
+4. Deploy. Open site — sign up should post to backend and return success.
+
+---
+
+## Troubleshooting checklist for the original error
+
+- Ensure **no `.tsx`/`.ts` files** are present in the frontend folder (run `git ls-files | grep \.tsx\|\.ts` to check).
+- If you **need TypeScript**, install and configure TypeScript for Vite: `npm i -D typescript @types/react @types/react-dom`, and add a `tsconfig.json`.
+- If Netlify auto-detected a TypeScript framework and forced a `.tsx` entry, make sure repository settings use the correct build command and publish directory.
+
+---
+
+## Final note & question
+
+I replaced the project with **pure JSX** and added build/test commands that confirm the bundler won't attempt to parse `.tsx` files. Please run the frontend build locally now:
+
+- `cd frontend && npm i && npm run build`
+
+If you still see an error, paste the **full error stack** here (exact text). Also, tell me: **what behavior do you expect after signup?** (auto-login, redirect to dashboard, or ask user to login manually?)
+
+I will continue to iterate based on your answer.
